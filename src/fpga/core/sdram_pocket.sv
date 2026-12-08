@@ -130,9 +130,24 @@ localparam STATE_IDLE_2   = 4'd7;
 localparam STATE_IDLE_1   = 4'd8;   // Check refresh before returning to IDLE
 localparam STATE_RFSH     = 4'd9;
 localparam STATE_CH2_WR2  = 4'd10;  // Second 16-bit WRITE for ch2 32-bit writes
+localparam STATE_RFSH_WAIT = 4'd11; // tRFC wait after AUTO REFRESH
+
+// Datasheet timing at 9.93 ns per clock (AS4C32M16MS/MSA-6):
+//   tRP  = 18 ns   -> 2 clocks between the end of a burst and the next command
+//   tRFC = 80 ns (MSA) / 97.5 ns (MS) -> 10 clocks from AUTO REFRESH to the
+//          next ACTIVE or AUTO REFRESH
+// RFSH_WAIT_CYCLES is the number of clocks spent in STATE_RFSH_WAIT; the
+// following command is issued RFSH_WAIT_CYCLES + 2 clocks after the refresh.
+localparam [3:0] RFSH_WAIT_CYCLES = 4'd8;
 
 reg  [3:0] state = STATE_STARTUP;
 reg [13:0] refresh_count = STARTUP_REFRESH_MAX - STARTUP_CYCLES;
+reg  [3:0] rfsh_wait = 0;
+// Registered refresh thresholds. One clock of staleness is irrelevant for a
+// counter that takes 780 clocks per refresh, and it keeps the 14-bit compare
+// out of the path into the SDRAM address/command output registers.
+reg        refresh_due     = 0;   // refresh_count > CYCLES_PER_REFRESH
+reg        refresh_overdue = 0;   // refresh_count > 2 * CYCLES_PER_REFRESH
 
 assign sdram_ready = (state != STATE_STARTUP);
 assign wr_pending  = wr_rq;
@@ -178,6 +193,8 @@ always @(posedge clk) begin
     ch2_ready  <= 0;
 
     refresh_count <= refresh_count + 1'd1;
+    refresh_due     <= (refresh_count > CYCLES_PER_REFRESH);
+    refresh_overdue <= (refresh_count > (CYCLES_PER_REFRESH << 1));
 
     data_ready_delay <= data_ready_delay >> 1;
 
@@ -278,13 +295,14 @@ always @(posedge clk) begin
                 command     <= CMD_PRECHARGE;
                 sd_addr[10] <= 1'b1;
             end
+            // 12 clocks (119 ns) after each refresh covers tRFC.
             if (refresh_count == (STARTUP_REFRESH_MAX - 55)) begin
                 command <= CMD_AUTO_REFRESH;
             end
-            if (refresh_count == (STARTUP_REFRESH_MAX - 47)) begin
+            if (refresh_count == (STARTUP_REFRESH_MAX - 43)) begin
                 command <= CMD_AUTO_REFRESH;
             end
-            if (refresh_count == (STARTUP_REFRESH_MAX - 39)) begin
+            if (refresh_count == (STARTUP_REFRESH_MAX - 31)) begin
                 command <= CMD_LOAD_MODE;
                 sd_addr <= MODE;
             end
@@ -298,7 +316,7 @@ always @(posedge clk) begin
         // Idle — Service pending requests or refresh
         // --------------------------------------------------------
         STATE_IDLE: begin
-            if (refresh_count > (CYCLES_PER_REFRESH << 1)) begin
+            if (refresh_overdue) begin
                 state <= STATE_IDLE_1;
             end else if (req_pending) begin
                 command <= CMD_ACTIVE;
@@ -374,18 +392,28 @@ always @(posedge clk) begin
 
         STATE_IDLE_1: begin
             state <= STATE_IDLE;
-            if (refresh_count > CYCLES_PER_REFRESH) begin
-                state   <= STATE_RFSH;
-                command <= CMD_AUTO_REFRESH;
-                refresh_count <= refresh_count - CYCLES_PER_REFRESH + 1'd1;
+            if (refresh_due) begin
+                state <= STATE_RFSH;
             end
         end
 
         // --------------------------------------------------------
         // Refresh
         // --------------------------------------------------------
+        // The refresh command leaves one clock later than IDLE_1, i.e. six
+        // clocks after a READ: the burst's auto-precharge starts four clocks
+        // after the READ and needs tRP (two clocks) before the next command.
+        // The controller then waits out tRFC before it accepts new work.
         STATE_RFSH: begin
-            state <= STATE_IDLE_5;
+            command       <= CMD_AUTO_REFRESH;
+            refresh_count <= refresh_count - CYCLES_PER_REFRESH + 1'd1;
+            rfsh_wait     <= RFSH_WAIT_CYCLES;
+            state         <= STATE_RFSH_WAIT;
+        end
+
+        STATE_RFSH_WAIT: begin
+            if (rfsh_wait == 0) state <= STATE_IDLE;
+            else                rfsh_wait <= rfsh_wait - 1'd1;
         end
     endcase
 
