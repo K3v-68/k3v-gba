@@ -299,6 +299,10 @@ set_global_assignment -name OPTIMIZATION_TECHNIQUE SPEED
 set_global_assignment -name MUX_RESTRUCTURE ON
 set_global_assignment -name REMOVE_REDUNDANT_LOGIC_CELLS ON
 set_global_assignment -name AUTO_RESOURCE_SHARING ON
+# Timing-driven synthesis would otherwise turn register chains into RAM-based
+# shift registers (altshift_taps), including multi-bit synch_3 clock-domain
+# synchronizers. Synchronizer stages must stay discrete flip-flops.
+set_global_assignment -name AUTO_SHIFT_REGISTER_RECOGNITION OFF
 
 # Fitter Assignments
 # ==================

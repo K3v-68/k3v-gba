@@ -158,6 +158,10 @@ def main() -> int:
         root,
         [python, "tests/psram/run.py", "--iverilog", iverilog, "--vvp", vvp],
     )
+    sdram_command = [python, "tests/sdram/run.py", "--iverilog", iverilog, "--vvp", vvp]
+    if args.quick:
+        sdram_command.append("--quick")
+    run(root, sdram_command)
     print("All K3V GBA regressions passed.")
     return 0
 
