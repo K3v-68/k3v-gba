@@ -106,6 +106,7 @@ entity gba_memorymux is
       PALETTE_OAM_we       : out    std_logic_vector(3 downto 0);
       
       specialmodule        : in     std_logic;
+      GPIO_readable        : in     std_logic;
       GPIO_readEna         : out    std_logic;
       GPIO_done            : in     std_logic;
       GPIO_Din             : in     std_logic_vector(3 downto 0);
@@ -554,7 +555,8 @@ begin
                         when x"8" | x"9" | x"A" | x"B" | x"C" =>
                            if (unsigned(adr_save(24 downto 2)) >= unsigned(MaxPakAddr)) then
                               state       <= READAFTERPAK;
-                           elsif (specialmodule = '1' and unsigned(adr_save) >= 16#80000C4# and unsigned(adr_save) <= 16#80000C8#) then
+                           -- GPIO registers only replace ROM data once the game sets the read-enable bit (0x80000C8 bit 0)
+                           elsif (specialmodule = '1' and GPIO_readable = '1' and unsigned(adr_save) >= 16#80000C4# and unsigned(adr_save) <= 16#80000C8#) then
                               state             <= READ_GPIO;
                               mem_bus_done <= '0';
                               cache_read_enable <= '0';

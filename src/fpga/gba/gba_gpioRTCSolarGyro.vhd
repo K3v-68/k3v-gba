@@ -20,6 +20,7 @@ entity gba_gpioRTCSolarGyro is
       GPIO_Dout            : in     std_logic_vector(3 downto 0);  --
       GPIO_writeEna        : in     std_logic;                     -- request pulse coming together with address, no response required
       GPIO_addr            : in     std_logic_vector(1 downto 0);  -- 0..2 for 0x80000C4..0x80000C8
+      GPIO_readable        : out    std_logic;                     -- read-enable bit (0x80000C8 bit 0): 0 = reads return ROM data
    
       vblank_trigger       : in     std_logic;  
       RTC_timestampNew     : in     std_logic;                     -- new current timestamp from system
@@ -176,6 +177,8 @@ architecture arch of gba_gpioRTCSolarGyro is
    end function;
    
 begin 
+
+   GPIO_readable <= enable;
 
    iSAVESTATE_GPIO     : entity work.eProcReg_gba generic map (REG_SAVESTATE_GPIO)     port map (clk100, savestate_bus, SAVESTATE_GPIO_BACK,     SAVESTATE_GPIO);
    iSAVESTATE_GPIOBITS : entity work.eProcReg_gba generic map (REG_SAVESTATE_GPIOBITS) port map (clk100, savestate_bus, SAVESTATE_GPIOBITS_BACK, SAVESTATE_GPIOBITS);
