@@ -34,17 +34,41 @@ create_generated_clock -name sdram_clk \
 # a single fPLL (sys_pll_i), freeing the second fPLL for SDRAM phase tuning.
 # Video outputs (general[2], general[3]) cross through a framebuffer to
 # the sys_clk domain, so they are treated as asynchronous.
+#
+# PLL clock names depend on the compile stage. The fitter and TimeQuest name
+# them after the PLL_OUTPUT_COUNTER atoms; Analysis & Synthesis reads this file
+# too (timing-driven synthesis) and calls the same clocks ...|outclk_wire[N].
+# Looking a clock up by one fixed name returns an empty collection in the
+# other stage, and a single Tcl error here makes Quartus skip timing-driven
+# synthesis for the whole design ("could not initialize the timing netlist").
+proc k3v_pll_clock {pll index} {
+  foreach name [list \
+      "${pll}|general\[${index}\].gpll~PLL_OUTPUT_COUNTER|divclk" \
+      "${pll}|outclk_wire\[${index}\]"] {
+    if {[get_collection_size [get_clocks -nowarn $name]] > 0} {
+      return $name
+    }
+  }
+  error "PLL clock not found: $pll output $index"
+}
+
+set K3V_SYS_PLL   {ic|mp1|mf_pllbase_inst|sys_pll_i}
+set K3V_AUDIO_PLL {ic|audio_out|audio_pll|mf_audio_pll_inst|altera_pll_i}
+set K3V_CLK_SYS     [k3v_pll_clock $K3V_SYS_PLL 0]
+set K3V_CLK_SYS_90  [k3v_pll_clock $K3V_SYS_PLL 1]
+set K3V_CLK_VID     [k3v_pll_clock $K3V_SYS_PLL 2]
+set K3V_CLK_VID_90  [k3v_pll_clock $K3V_SYS_PLL 3]
+set K3V_CLK_AUDIO_0 [k3v_pll_clock $K3V_AUDIO_PLL 0]
+set K3V_CLK_AUDIO_1 [k3v_pll_clock $K3V_AUDIO_PLL 1]
+
 set_clock_groups -asynchronous \
- -group { bridge_spiclk } \
- -group { clk_74a } \
- -group { clk_74b } \
- -group { ic|mp1|mf_pllbase_inst|sys_pll_i|general[0].gpll~PLL_OUTPUT_COUNTER|divclk \
-          ic|mp1|mf_pllbase_inst|sys_pll_i|general[1].gpll~PLL_OUTPUT_COUNTER|divclk \
-          sdram_clk } \
- -group { ic|mp1|mf_pllbase_inst|sys_pll_i|general[2].gpll~PLL_OUTPUT_COUNTER|divclk } \
- -group { ic|mp1|mf_pllbase_inst|sys_pll_i|general[3].gpll~PLL_OUTPUT_COUNTER|divclk } \
- -group { ic|audio_out|audio_pll|mf_audio_pll_inst|altera_pll_i|general[0].gpll~PLL_OUTPUT_COUNTER|divclk \
-          ic|audio_out|audio_pll|mf_audio_pll_inst|altera_pll_i|general[1].gpll~PLL_OUTPUT_COUNTER|divclk }
+ -group [list bridge_spiclk] \
+ -group [list clk_74a] \
+ -group [list clk_74b] \
+ -group [list $K3V_CLK_SYS $K3V_CLK_SYS_90 sdram_clk] \
+ -group [list $K3V_CLK_VID] \
+ -group [list $K3V_CLK_VID_90] \
+ -group [list $K3V_CLK_AUDIO_0 $K3V_CLK_AUDIO_1]
 
 derive_clock_uncertainty
 
@@ -79,7 +103,7 @@ set_input_delay -clock sdram_clk -min 2.5 [get_ports {dram_dq[*]}]
 # TimeQuest; they are not a full external-memory timing model with board/package
 # delay and relative pin-to-pin analysis.
 # Budget each FPGA output path against the external requirement it participates in.
-set clk_sys_clock [get_clocks {ic|mp1|mf_pllbase_inst|sys_pll_i|general[0].gpll~PLL_OUTPUT_COUNTER|divclk}]
+set clk_sys_clock [get_clocks $K3V_CLK_SYS]
 
 set CRAM0_CLK_SYS_PERIOD_NS [get_clock_info -period $clk_sys_clock]
 set CRAM0_LATCH_CYCLES 2
@@ -180,10 +204,14 @@ set_false_path -to [get_ports { \
 # less than tAC (6 ns) — data is NOT valid yet. It is captured on the
 # 2nd sys_clk edge (~13 ns after sdram_clk). Multicycle setup of 2
 # gives the fitter this relaxed timing window.
-set_multicycle_path -setup -from [get_clocks {sdram_clk}] \
-  -to [get_clocks {ic|mp1|mf_pllbase_inst|sys_pll_i|general[0].gpll~PLL_OUTPUT_COUNTER|divclk}] 2
-set_multicycle_path -hold -from [get_clocks {sdram_clk}] \
-  -to [get_clocks {ic|mp1|mf_pllbase_inst|sys_pll_i|general[0].gpll~PLL_OUTPUT_COUNTER|divclk}] 1
+#
+# No hold multicycle: a burst puts a new word on DQ every clock, so the word
+# launched one sdram_clk period later must not reach dq_reg before the edge
+# that captures this one. That is the default hold relation for a setup
+# multicycle of 2. (A hold multicycle of 1 was set here before; it moved the
+# check a full period earlier and reported about 11 ns of hold slack where
+# the real margin is 1.3 to 1.5 ns.)
+set_multicycle_path -setup -from [get_clocks {sdram_clk}] -to $clk_sys_clock 2
 
 # Savestate internal bus pipeline:
 # The address fan-out from gba_savestates to hundreds of eProcReg_gba
