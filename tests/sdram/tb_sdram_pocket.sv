@@ -4,7 +4,8 @@
 // reads/writes (channel 2) run for long enough that auto-refresh lands after
 // every kind of access. Checked:
 //   - SDRAM protocol and datasheet timing (in sdram_model)
-//   - read data on both channels against a shadow copy
+//   - read data on both channels against a shadow copy, including EWRAM
+//     byte and halfword writes through the channel 2 byte enables
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -59,6 +60,7 @@ module tb_sdram_pocket;
     reg         ch2_rd = 0, ch2_wr = 0;
     reg  [24:0] ch2_addr = 0;
     reg  [31:0] ch2_din = 0;
+    reg   [3:0] ch2_be = 4'hf;
     wire [31:0] ch2_dout;
     wire        ch2_ready;
     wire        sdram_ready, wr_pending;
@@ -68,7 +70,7 @@ module tb_sdram_pocket;
         .rd_req(rd_req), .rd_addr(rd_addr), .rd_data(rd_data),
         .rd_data_second(rd_data_second), .rd_ready(rd_ready),
         .wr_req(wr_req), .wr_addr(wr_addr), .wr_data(wr_data),
-        .ch2_rd(ch2_rd), .ch2_wr(ch2_wr), .ch2_addr(ch2_addr), .ch2_din(ch2_din),
+        .ch2_rd(ch2_rd), .ch2_wr(ch2_wr), .ch2_addr(ch2_addr), .ch2_din(ch2_din), .ch2_be(ch2_be),
         .ch2_dout(ch2_dout), .ch2_ready(ch2_ready),
         .sdram_ready(sdram_ready), .wr_pending(wr_pending),
         .dram_a(dram_a), .dram_ba(dram_ba), .dram_dq_pin(dram_dq), .dram_dqm(dram_dqm),
@@ -147,13 +149,30 @@ module tb_sdram_pocket;
         end
     endtask
 
-    task automatic ewram_write(input integer index, input [31:0] data);
+    // Byte enables as gba_memorymux issues them: dword, halfword or byte
+    function automatic [3:0] random_be(input integer pick);
+        case (pick % 8)
+            0:       random_be = 4'b0011;
+            1:       random_be = 4'b1100;
+            2:       random_be = 4'b0001;
+            3:       random_be = 4'b0010;
+            4:       random_be = 4'b0100;
+            5:       random_be = 4'b1000;
+            default: random_be = 4'b1111;
+        endcase
+    endfunction
+
+    task automatic ewram_write(input integer index, input [31:0] data, input [3:0] be);
+        integer b;
         begin
-            ch2_addr <= EWRAM_BASE + index[24:0]; ch2_din <= data; ch2_wr <= 1;
+            ch2_addr <= EWRAM_BASE + index[24:0]; ch2_din <= data; ch2_be <= be; ch2_wr <= 1;
             @(posedge clk);
             ch2_wr <= 0;
+            // the controller latches the enables with the request
+            ch2_be <= 4'hx;
             while (!ch2_ready) @(posedge clk);
-            ewram[index] = data;
+            for (b = 0; b < 4; b = b + 1)
+                if (be[b]) ewram[index][b*8 +: 8] = data[b*8 +: 8];
         end
     endtask
 
@@ -177,13 +196,13 @@ module tb_sdram_pocket;
         idle(4);
 
         // defined contents first
-        for (i = 0; i < EWRAM_DWORDS; i = i + 1) ewram_write(i, $random(rng));
+        for (i = 0; i < EWRAM_DWORDS; i = i + 1) ewram_write(i, $random(rng), 4'hf);
         for (i = 0; i < LOADER_WORDS; i = i + 1) loader_write(i, $random(rng));
 
         for (op = 0; op < OPERATIONS; op = op + 1) begin
             case ($urandom(rng) % 8)
                 0, 1, 2: rom_read({$urandom(rng) % 25'h0400000, 1'b0});
-                3, 4:    ewram_write($urandom(rng) % EWRAM_DWORDS, $random(rng));
+                3, 4:    ewram_write($urandom(rng) % EWRAM_DWORDS, $random(rng), random_be($urandom(rng)));
                 5, 6:    ewram_read($urandom(rng) % EWRAM_DWORDS);
                 default: begin
                     index = $urandom(rng) % LOADER_WORDS;
